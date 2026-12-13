@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>ロボ・バトルRPG</title>
+<meta name="claude:search" content="Three.jsで動く3Dコマンドバトルロールプレイングゲーム。ネズミがスライム、コウモリ、ゴーレムの3体と順番に戦う。たたかう、スキル、アイテム、にげるを選ぶドラクエ風の戦闘。ローポリのブロックロボットモデルを使用。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#141826;--fg:#f2f4ff;--ac:#ffd36b;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,"Hiragino Sans","Meiryo",sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}canvas{display:block}
+.pnl{background:rgba(15,18,35,.88);border:2px solid #8fa0ff;border-radius:10px;padding:8px 12px}
+#hud{position:fixed;left:10px;top:10px;font-size:14px;line-height:1.5;min-width:170px}
+#msg{position:fixed;left:10px;bottom:10px;right:230px;min-height:3.2em;font-size:16px}
+#menu{position:fixed;right:10px;bottom:10px;width:200px;display:flex;flex-direction:column;gap:4px}
+#menu button{font:inherit;color:var(--fg);background:none;border:0;text-align:left;padding:6px 8px;border-radius:6px;cursor:pointer}
+#menu button.sel{background:#33407f;color:var(--ac)}#menu button.sel::before{content:"▶ "}
+#menu button.dis{opacity:.4}
+#ov{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(10,12,25,.75);text-align:center}
+#ov h1{font-size:34px;margin:0}#ov button{font:inherit;font-size:20px;padding:10px 28px;border-radius:10px;border:2px solid var(--ac);background:#222a55;color:var(--ac);cursor:pointer}
+.u{position:fixed;left:0;top:0;width:96px;font-size:12px;text-align:center;pointer-events:none;transform:translate(-50%,-100%)}
+.bar{height:7px;background:#400;border:1px solid #fff;border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:#4f6;width:100%}
+.dn{position:fixed;pointer-events:none;font-weight:bold;font-size:28px;color:#fff;text-shadow:0 0 4px #000,0 2px 2px #000;animation:fl .9s ease-out forwards}
+.dn.heal{color:#7fff9a}@keyframes fl{to{transform:translateY(-50px);opacity:0}}
+</style></head><body>
+<div id="stage"></div><div id="hud" class="pnl"></div><div id="msg" class="pnl"></div><div id="menu" class="pnl"></div>
+<div id="ov"><h1></h1><p></p><button></button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+// ================= 調整値(定数表) =================
+const CFG = {
+  SEED: 20261212,       // 乱数シード(URLの ?seed=数値 で上書き。同じ値なら同じ展開)
+  ATK_K: 1.0,           // 攻撃力の係数(倍)
+  DEF_K: 0.5,           // 防御力の係数(倍)
+  DMG_VAR: 0.15,        // ダメージのばらつき(±割合)
+  SKILL_ATK_K: 0.5,     // スキル時の攻撃力係数(倍)
+  MIN_DMG: 1,           // 最低ダメージ(HP)
+  BASIC_POWER: 0,       // 通常攻撃の威力(固定加算値)
+  FLEE_RATE: 0.5,       // 逃走成功率(0〜1)
+  LUNGE_DIST: 1.6,      // 攻撃時に前へ出る距離(ワールド単位)
+  LUNGE_MS: 260,        // 前に出て戻るまでの時間(ms)
+  SHAKE_MS: 320,        // 被弾の揺れ時間(ms)
+  SHAKE_AMP: 0.18,      // 被弾の揺れ幅(ワールド単位)
+  DEATH_MS: 600,        // 撃破時の縮小/倒れ演出(ms)
+  MSG_WAIT_MS: 650,     // メッセージ表示後の待ち時間(ms)
+  IDLE_AMP: 0.05,       // 待機の上下動の幅(ワールド単位)
+  IDLE_HZ: 1.2,         // 待機の上下動の周波数(Hz)
+  EXP_BASE: 20,         // Lv1→2に必要な経験値(pt)
+  EXP_GROWTH: 1.5,      // 必要経験値の伸び(倍/Lv)
+  LV_HP: 10, LV_MP: 4, LV_ATK: 2, LV_DEF: 1, // レベルアップ時の上昇量(pt)
+  ALLY_SCALE: 0.9,      // 味方モデルの倍率
+  ARP: [523.25, 659.25, 783.99, 1046.5], // 勝利アルペジオの周波数(Hz)
+};
+// ================= データ表 =================
+// 注: ALLYのmp, ENEMIESのtint/size は元の表に無い項目を追加(スキルのmp消費に必要/見た目用)
+const ALLY = { name:"ネズミ", hp:60, mp:20, atk:12, def:4, skills:[{name:"かじる",power:14,mp:0},{name:"でんげき",power:22,mp:6}]};
+const ENEMIES = [
+ { name:"スライム", hp:30, atk:6,  def:1, exp:10, tint:"#6fe08a", size:0.65 },
+ { name:"コウモリ", hp:42, atk:9,  def:2, exp:18, tint:"#b07fe0", size:0.85 },
+ { name:"ゴーレム", hp:80, atk:13, def:5, exp:40, tint:"#e0a070", size:1.15 },
+];
+const ITEMS = [ { name:"やくそう", heal:30, count:3 } ];
+const MENU_MAIN = [{label:"たたかう",cmd:"attack"},{label:"スキル",cmd:"skill"},{label:"アイテム",cmd:"item"},{label:"にげる",cmd:"flee"}];
+// モデル(PastedSVG (Copy).el3d.json の primitives から使用項目のみ抜粋: [id,型(B=Box,S=Sphere),位置xyz,スケールxyz,色])
+const MODEL_META = { anim_hints: null }; // 元JSONにanim_hintsは無い。あれば {idle:{amp,hz},attack:{dist,ms},hurt:{amp,ms}} を参照
+const MODEL = [
+["antenna_stem","B",0,2.743,0,.08,.206,.12,"#9AA5B1"],["antenna_ball","S",0,2.897,.025,.206,.206,.206,"#FF5A5F"],
+["ear_l","B",-.943,1.954,.05,.171,.411,.171,"#5B7C99"],["ear_r","B",.943,1.954,.075,.171,.411,.171,"#5B7C99"],
+["head","B",0,2.04,.1,1.714,1.2,1.2,"#7FB7E6"],["eye_l","B",-.394,2.074,.72,.446,.377,.2,"#FFFFFF"],
+["eye_r","B",.394,2.074,.72,.446,.377,.2,"#FFFFFF"],["pupil_l","S",-.394,2.074,.84,.24,.24,.2,"#2B2D42"],
+["pupil_r","S",.394,2.074,.84,.24,.24,.2,"#2B2D42"],["mouth","B",0,1.629,.72,.617,.137,.137,"#2B2D42"],
+["neck","B",0,1.371,.25,.411,.137,.137,"#9AA5B1"],["body","B",0,.909,.275,1.303,.789,.789,"#F4C542"],
+["chest_panel","B",0,.943,.69,.617,.377,.2,"#FF5A5F"],["arm_l","B",-.874,.909,.325,.309,.651,.309,"#7FB7E6"],
+["arm_r","B",.874,.909,.35,.309,.651,.309,"#7FB7E6"],["hand_l","S",-.874,.514,.5,.309,.309,.2,"#9AA5B1"],
+["hand_r","S",.874,.514,.525,.309,.309,.2,"#9AA5B1"],["leg_l","B",-.309,.377,.425,.343,.274,.274,"#5B7C99"],
+["leg_r","B",.309,.377,.45,.343,.274,.274,"#5B7C99"],["foot_l","B",-.326,.12,.475,.514,.24,.24,"#2B2D42"],
+["foot_r","B",.326,.12,.5,.514,.24,.24,"#2B2D42"]];
+const hint = (kind, key, def) => (MODEL_META.anim_hints && MODEL_META.anim_hints[kind] && MODEL_META.anim_hints[kind][key]) ?? def;
+
+// ================= 乱数(シード付き) =================
+function mulberry32(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const seedParam = parseInt(new URLSearchParams(location.search).get("seed"));
+const SEED = Number.isFinite(seedParam) ? seedParam : CFG.SEED;
+let rng = mulberry32(SEED);
+
+// ================= 状態機械 =================
+const TRANS = {
+  TITLE:["CMD"], CMD:["SUB_SKILL","SUB_ITEM","PLAYER_ACT"], SUB_SKILL:["CMD","PLAYER_ACT"], SUB_ITEM:["CMD","PLAYER_ACT"],
+  PLAYER_ACT:["ENEMY_ACT","WIN","TITLE"], ENEMY_ACT:["CMD","GAMEOVER"], WIN:["CMD","CLEAR"], CLEAR:["TITLE"], GAMEOVER:["TITLE"],
+};
+const G = { state:"TITLE", ally:null, items:[], enemyIdx:0, enemy:null, menuIdx:0 };
+function go(next){
+  if(!TRANS[G.state].includes(next)) throw new Error("不正な遷移 "+G.state+"→"+next);
+  G.state = next; G.menuIdx = 0; View.refreshUI();
+}
+
+// ================= 戦闘判定(純粋ロジック。DOM/3Dに触らない) =================
+const Battle = {
+  expNeed:(lv)=>Math.round(CFG.EXP_BASE*Math.pow(CFG.EXP_GROWTH,lv-1)),
+  damage(atk,power,def,atkK){const v=1+(rng()*2-1)*CFG.DMG_VAR;return Math.max(CFG.MIN_DMG,Math.round((power+atk*atkK-def*CFG.DEF_K)*v));},
+  newAlly(){return{name:ALLY.name,lv:1,exp:0,maxHp:ALLY.hp,hp:ALLY.hp,maxMp:ALLY.mp,mp:ALLY.mp,atk:ALLY.atk,def:ALLY.def};},
+  newEnemy(i){const e=ENEMIES[i];return{...e,maxHp:e.hp};},
+  gainExp(a,n){const log=[];a.exp+=n;
+    while(a.exp>=Battle.expNeed(a.lv)){a.exp-=Battle.expNeed(a.lv);a.lv++;
+      a.maxHp+=CFG.LV_HP;a.hp+=CFG.LV_HP;a.maxMp+=CFG.LV_MP;a.mp+=CFG.LV_MP;a.atk+=CFG.LV_ATK;a.def+=CFG.LV_DEF;
+      log.push(a.name+"はレベル"+a.lv+"にあがった!");}
+    return log;},
+};
+
+// ================= 音(Web Audio合成) =================
+const Snd = {
+  c:null,
+  on(){try{this.c=this.c||new(window.AudioContext||window.webkitAudioContext)();if(this.c.state==="suspended")this.c.resume();}catch(e){}},
+  tone(f,d,type="square",v=.15,t0=0,f2){const c=this.c;if(!c)return;const o=c.createOscillator(),g=c.createGain(),t=c.currentTime+t0;
+    o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);
+    g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(c.destination);o.start(t);o.stop(t+d);},
+  noise(d,v){const c=this.c;if(!c)return;const n=Math.floor(c.sampleRate*d),b=c.createBuffer(1,n,c.sampleRate),a=b.getChannelData(0);
+    for(let i=0;i<n;i++)a[i]=(Math.random()*2-1)*(1-i/n);const s=c.createBufferSource(),g=c.createGain();g.gain.value=v;s.buffer=b;s.connect(g).connect(c.destination);s.start();},
+  attack(){this.noise(.12,.25);this.tone(400,.12,"sawtooth",.1,0,120);},
+  hit(){this.tone(180,.2,"square",.2,0,60);this.noise(.1,.2);},
+  heal(){[523,659,784].forEach((f,i)=>this.tone(f,.18,"sine",.18,i*.08));},
+  win(){CFG.ARP.forEach((f,i)=>this.tone(f,.3,"triangle",.2,i*.12));},
+  lose(){this.tone(220,.9,"sawtooth",.15,0,55);},
+};
+
+// ================= 描画(Three.js + DOM) =================
+const View = {
+  units:{}, 
+  init(){
+    const R=this.r=new THREE.WebGLRenderer({antialias:true});document.getElementById("stage").appendChild(R.domElement);
+    this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0x1b2140);
+    this.cam=new THREE.PerspectiveCamera(40,1,.1,100);this.cam.position.set(0,2.9,10);this.cam.lookAt(0,1.4,0);
+    this.scene.add(new THREE.HemisphereLight(0xffffff,0x334466,.9));
+    const d=new THREE.DirectionalLight(0xffffff,.8);d.position.set(3,6,6);this.scene.add(d);
+    const gr=new THREE.Mesh(new THREE.CircleGeometry(9,32),new THREE.MeshStandardMaterial({color:0x2c3a66,flatShading:true}));gr.rotation.x=-Math.PI/2;this.scene.add(gr);
+    addEventListener("resize",()=>this.resize());this.resize();
+    this.units.ally=this.makeUnit(-2.6,Math.PI/2-.3,CFG.ALLY_SCALE,null,ALLY.name);
+    requestAnimationFrame(t=>this.frame(t));
+  },
+  resize(){this.r.setSize(innerWidth,innerHeight);this.cam.aspect=innerWidth/innerHeight;this.cam.fov=innerWidth/innerHeight<1?60:40;this.cam.updateProjectionMatrix();},
+  buildModel(tint){
+    const root=new THREE.Group(),inner=new THREE.Group();inner.position.z=-.3;root.add(inner);
+    const tc=tint?new THREE.Color(tint):null;
+    for(const [id,t,x,y,z,sx,sy,sz,col] of MODEL){
+      const g=t==="B"?new THREE.BoxGeometry(1,1,1):new THREE.SphereGeometry(.5,8,6);
+      const m=new THREE.MeshStandardMaterial({color:col,flatShading:true,roughness:.6});if(tc)m.color.multiply(tc);
+      const mesh=new THREE.Mesh(g,m);mesh.position.set(x,y,z);mesh.scale.set(sx,sy,sz);mesh.name=id;inner.add(mesh);}
+    return root;},
+  makeUnit(x,rotY,scale,tint,name){
+    const obj=this.buildModel(tint);obj.rotation.y=rotY;obj.scale.setScalar(scale);this.scene.add(obj);
+    const el=document.createElement("div");el.className="u";el.innerHTML=`<div>${name}</div><div class="bar"><i></i></div>`;document.body.appendChild(el);
+    return{obj,el,x,scale,off:{x:0,y:0},shake:0,rotZ:0,dead:false};},
+  spawnEnemy(e){
+    if(this.units.enemy){this.scene.remove(this.units.enemy.obj);this.units.enemy.el.remove();}
+    this.units.enemy=this.makeUnit(2.6,-Math.PI/2+.3,e.size,e.tint,e.name);},
+  frame(ms){
+    const t=ms/1000;
+    for(const k in this.units){const u=this.units[k];
+      const bob=Math.sin(t*Math.PI*2*hint("idle","hz",CFG.IDLE_HZ)+(k==="ally"?0:1.5))*hint("idle","amp",CFG.IDLE_AMP);
+      u.obj.position.set(u.x+u.off.x+u.shake,(u.dead?0:bob)+u.off.y,0);u.obj.rotation.z=u.rotZ;
+      const p=new THREE.Vector3(u.x,3.3*u.scale*(k==="enemy"?1:1),0).project(this.cam);
+      u.el.style.transform=`translate(${(p.x*.5+.5)*innerWidth-48}px,${(-p.y*.5+.5)*innerHeight}px) translateY(-100%)`;
+      u.el.style.display=u.dead?"none":"block";
+      u.el.querySelector("i").style.width=((k==="ally"?G.ally:G.enemy)?Math.max(0,(k==="ally"?G.ally:G.enemy).hp/(k==="ally"?G.ally:G.enemy).maxHp*100):100)+"%";}
+    this.r.render(this.scene,this.cam);requestAnimationFrame(tt=>this.frame(tt));},
+  tween(ms,fn){return new Promise(r=>{const s=performance.now();(function k(n){const p=Math.min(1,(n-s)/ms);fn(p);p<1?requestAnimationFrame(k):r();})(s);});},
+  async lunge(who,dir,onHit){const u=this.units[who],D=hint("attack","dist",CFG.LUNGE_DIST),ms=hint("attack","ms",CFG.LUNGE_MS)/2;
+    await this.tween(ms,p=>u.off.x=dir*D*p);onHit&&onHit();await this.tween(ms,p=>u.off.x=dir*D*(1-p));},
+  async hurt(who){const u=this.units[who],a=hint("hurt","amp",CFG.SHAKE_AMP);
+    await this.tween(hint("hurt","ms",CFG.SHAKE_MS),p=>u.shake=Math.sin(p*Math.PI*10)*a*(1-p));u.shake=0;},
+  async die(who){const u=this.units[who];
+    if(who==="enemy")await this.tween(CFG.DEATH_MS,p=>u.obj.scale.setScalar(Math.max(.001,u.scale*(1-p))));
+    else await this.tween(CFG.DEATH_MS,p=>u.rotZ=-p*Math.PI/2);u.dead=true;},
+  num(who,text,cls){const u=this.units[who],p=new THREE.Vector3(u.x,2.2*u.scale,0).project(this.cam);
+    const d=document.createElement("div");d.className="dn "+(cls||"");d.textContent=text;
+    d.style.left=((p.x*.5+.5)*innerWidth-14)+"px";d.style.top=((-p.y*.5+.5)*innerHeight)+"px";document.body.appendChild(d);setTimeout(()=>d.remove(),950);},
+  say(t){document.getElementById("msg").textContent=t;},
+  menuItems(){
+    if(G.state==="CMD")return MENU_MAIN.map(m=>({label:m.label}));
+    if(G.state==="SUB_SKILL")return[...ALLY.skills.map(s=>({label:`${s.name}  MP${s.mp}`,dis:G.ally.mp<s.mp})),{label:"もどる"}];
+    if(G.state==="SUB_ITEM")return[...ITEMS.map((it,i)=>({label:`${it.name} ×${G.items[i]}`,dis:G.items[i]<=0})),{label:"もどる"}];
+    return[];},
+  refreshUI(){
+    const a=G.ally,hud=document.getElementById("hud");
+    hud.innerHTML=a?`<b>${a.name}</b> Lv${a.lv}<br>HP ${a.hp}/${a.maxHp}<br>MP ${a.mp}/${a.maxMp}<br>EXP ${a.exp}/${Battle.expNeed(a.lv)}<br><small>撃破 ${G.enemyIdx}/${ENEMIES.length}　seed ${SEED}</small>`:"";
+    const items=this.menuItems(),m=document.getElementById("menu");m.style.display=items.length?"flex":"none";
+    m.innerHTML="";items.forEach((it,i)=>{const b=document.createElement("button");b.textContent=it.label;
+      b.className=(i===G.menuIdx?"sel ":"")+(it.dis?"dis":"");b.onmouseenter=()=>{G.menuIdx=i;this.refreshUI();};b.onclick=()=>Input.choose(i);m.appendChild(b);});
+    const ov=document.getElementById("ov"),T={TITLE:["ロボ・バトルRPG","3体の敵をたおせ!","はじめる"],CLEAR:["CLEAR!","3体ぜんぶたおした!","もういちど"],GAMEOVER:["GAME OVER","ネズミはちからつきた…","もういちど"]}[G.state];
+    ov.style.display=T?"flex":"none";if(T){ov.querySelector("h1").textContent=T[0];ov.querySelector("p").textContent=T[1];ov.querySelector("button").textContent=T[2];}},
+};
+
+// ================= 入力(状態とコマンドへの変換のみ) =================
+const Input = {
+  init(){
+    addEventListener("keydown",e=>{Snd.on();const n=this.menuItems().length;
+      if(e.key==="ArrowDown"||e.key==="s"){G.menuIdx=(G.menuIdx+1)%Math.max(n,1);View.refreshUI();}
+      else if(e.key==="ArrowUp"||e.key==="w"){G.menuIdx=(G.menuIdx+n-1)%Math.max(n,1);View.refreshUI();}
+      else if(e.key==="Enter"||e.key===" "){e.preventDefault();this.choose(G.menuIdx);}
+      else if(e.key==="Escape"||e.key==="Backspace"){if(G.state==="SUB_SKILL"||G.state==="SUB_ITEM")go("CMD");}
+      else if(/^[1-4]$/.test(e.key)&&n>=+e.key)this.choose(+e.key-1);});
+    document.querySelector("#ov button").onclick=()=>this.choose(0);
+    addEventListener("pointerdown",()=>Snd.on());},
+  menuItems:()=>View.menuItems(),
+  choose(i){
+    const s=G.state;
+    if(s==="TITLE")return Game.start();
+    if(s==="CLEAR"||s==="GAMEOVER")return go("TITLE");
+    const items=View.menuItems();if(i>=items.length||items[i].dis)return;
+    if(s==="CMD"){const c=MENU_MAIN[i].cmd;
+      if(c==="skill")go("SUB_SKILL");else if(c==="item")go("SUB_ITEM");else Game.playerTurn({type:c});}
+    else if(s==="SUB_SKILL"){if(i===ALLY.skills.length)go("CMD");else Game.playerTurn({type:"skill",idx:i});}
+    else if(s==="SUB_ITEM"){if(i===ITEMS.length)go("CMD");else Game.playerTurn({type:"item",idx:i});}},
+};
+
+// ================= ゲーム進行(戦闘判定+演出+音をつなぐ) =================
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const Game = {
+  start(){rng=mulberry32(SEED);G.ally=Battle.newAlly();G.items=ITEMS.map(i=>i.count);G.enemyIdx=0;
+    View.units.ally.dead=false;View.units.ally.rotZ=0;this.spawn();go("CMD");},
+  spawn(){G.enemy=Battle.newEnemy(G.enemyIdx);View.spawnEnemy(G.enemy);View.say(G.enemy.name+"があらわれた!");},
+  async say(t){View.say(t);await sleep(CFG.MSG_WAIT_MS);},
+  async hitEnemy(dmg){G.enemy.hp=Math.max(0,G.enemy.hp-dmg);Snd.hit();View.num("enemy",dmg);await View.hurt("enemy");},
+  async playerTurn(act){
+    go("PLAYER_ACT");const a=G.ally,e=G.enemy;
+    if(act.type==="attack"||act.type==="skill"){
+      const sk=act.type==="skill"?ALLY.skills[act.idx]:null;
+      if(sk)a.mp-=sk.mp;
+      const dmg=Battle.damage(a.atk,sk?sk.power:CFG.BASIC_POWER,e.def,sk?CFG.SKILL_ATK_K:CFG.ATK_K);
+      View.say(sk?`${a.name}の${sk.name}!`:`${a.name}のこうげき!`);Snd.attack();
+      await View.lunge("ally",1,()=>this.hitEnemy(dmg));await sleep(CFG.MSG_WAIT_MS/2);
+      await this.say(`${e.name}に${dmg}のダメージ!`);
+    }else if(act.type==="item"){
+      const it=ITEMS[act.idx];G.items[act.idx]--;const h=Math.min(it.heal,a.maxHp-a.hp);a.hp+=h;
+      Snd.heal();View.num("ally","+"+h,"heal");await this.say(`${a.name}は${it.name}をつかった! HP${h}かいふく`);
+    }else if(act.type==="flee"){
+      if(rng()<CFG.FLEE_RATE){await this.say("うまくにげきれた!");return go("TITLE");}
+      await this.say("にげられなかった!");
+    }
+    if(e.hp<=0)return this.win();
+    await this.enemyTurn();
+  },
+  async win(){
+    await View.die("enemy");await this.say(G.enemy.name+"をたおした!");Snd.win();
+    G.enemyIdx++;go("WIN");
+    await this.say(`けいけんち${G.enemy.exp}ポイントかくとく!`);
+    for(const l of Battle.gainExp(G.ally,G.enemy.exp)){View.refreshUI();await this.say(l);}
+    View.refreshUI();
+    if(G.enemyIdx>=ENEMIES.length)return go("CLEAR");
+    this.spawn();go("CMD");
+  },
+  async enemyTurn(){
+    go("ENEMY_ACT");const a=G.ally,e=G.enemy;
+    View.say(`${e.name}のこうげき!`);Snd.attack();
+    const dmg=Battle.damage(e.atk,CFG.BASIC_POWER,a.def,CFG.ATK_K);
+    await View.lunge("enemy",-1,()=>{a.hp=Math.max(0,a.hp-dmg);Snd.hit();View.num("ally",dmg);View.hurt("ally");});
+    await sleep(CFG.MSG_WAIT_MS/2);await this.say(`${a.name}は${dmg}のダメージをうけた!`);View.refreshUI();
+    if(a.hp<=0){await View.die("ally");Snd.lose();await this.say(a.name+"はたおれた…");return go("GAMEOVER");}
+    View.say("コマンドをえらんでね");go("CMD");
+  },
+};
+
+View.init();Input.init();View.refreshUI();
+
+/* ================= 関数表 =================
+ 関数                | 役割                       | 入出力                         | 触る状態
+ mulberry32(seed)    | シード付き乱数生成          | 整数→()=>[0,1)                 | なし
+ go(next)            | 状態遷移(TRANS表で検証)     | 状態名→なし(不正遷移は例外)     | G.state, G.menuIdx
+ Battle.expNeed(lv)  | 次Lvまでの必要経験値        | Lv→数値                        | なし
+ Battle.damage()     | ダメージ計算                | 攻撃値,威力,防御,係数→整数      | rng
+ Battle.newAlly/newEnemy | 戦闘用ステータス生成    | (添字)→オブジェクト             | なし
+ Battle.gainExp(a,n) | 経験値加算とレベルアップ    | 味方,経験値→ログ配列            | 味方ステータス
+ Snd.*               | 効果音合成                  | (パラメータ)→音                 | AudioContext
+ View.init/resize    | シーン/カメラ/ライト構築    | なし                            | DOM, three
+ View.buildModel     | プリミティブ表→Group生成    | 色(任意)→Group                  | なし
+ View.makeUnit/spawnEnemy | 味方/敵の配置とHPバー  | 位置,色等→unit                  | View.units
+ View.frame          | 毎フレーム描画・待機動作・HPバー追従 | 時刻→なし              | units, G(読取のみ)
+ View.tween/lunge/hurt/die | 演出アニメーション    | 時間等→Promise                  | unit.off/shake/rotZ
+ View.num/say/refreshUI | ダメージ数字/メッセージ/HUD・メニュー・オーバーレイ | 値→DOM | DOM(Gは読取のみ)
+ Input.init/choose   | キー・マウス入力→選択       | イベント→Game呼び出し           | G.menuIdx
+ Game.start/spawn    | 新規ゲーム/敵出現           | なし                            | G, rng
+ Game.playerTurn     | プレイヤー行動の解決        | 行動→Promise                    | G, 状態遷移
+ Game.win/enemyTurn  | 勝利処理/敵ターン           | なし→Promise                    | G, 状態遷移
+
+ ================= 既知の問題 =================
+ - 元JSONにanim_hintsが無く、待機・攻撃・被弾は固定の手続き的アニメ(hint()経由で将来のanim_hintsを反映可)
+ - 敵は味方と同じモデルに色(tint)と大きさを変えて流用。コウモリ/スライム/ゴーレムらしい形ではない
+ - 演出中の入力は状態(PLAYER_ACT等)で無視するが、連打時の細かな挙動は未検証
+ - 乱数は戦闘ロジックのみ再現対象。操作タイミングが同じなら同じ展開
+ - セーブ(localStorage)は未実装
+*/
+</script></body></html>
