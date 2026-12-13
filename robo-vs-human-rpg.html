@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>ロボ vs ヒューマン コマンドRPG</title>
+<meta name="claude:search" content="Three.jsで作った、ブラウザで遊べるトイ・ポップ風の3Dコマンド形式RPG。固定カメラで青いロボと敵が向かい合い、たたかう・スキル・アイテム・にげるを選んで3体を倒す。ドラクエ風ターン制バトル。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--ink:#2b2d42;--pop:#ffd166;--bg:#fff7e0;box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic ProN","Yu Gothic",sans-serif;background:#8fd3ff;color:var(--ink)}
+canvas{display:block}
+.pn{position:fixed;top:calc(52px + env(safe-area-inset-top,0px));left:10px;background:#fff7e0ee;border:3px solid var(--ink);border-radius:14px;padding:6px 10px;font-size:13px;min-width:150px}
+.pn.r{left:auto;right:10px}
+.bar{height:9px;background:#ddd;border:2px solid var(--ink);border-radius:6px;margin:3px 0;overflow:hidden}
+.bar i{display:block;height:100%;transition:width .3s}
+.hp i{background:#ef476f}.mp i{background:#118ab2}.xp i{background:#06d6a0}
+#msg{position:fixed;left:10px;right:10px;bottom:calc(150px + env(safe-area-inset-bottom,0px));background:#fff7e0f2;border:3px solid var(--ink);border-radius:14px;padding:8px 12px;font-size:15px;min-height:22px}
+#menu{position:fixed;left:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));display:grid;grid-template-columns:repeat(2,1fr);gap:6px;width:min(340px,calc(100vw - 20px))}
+#menu button{font:inherit;font-size:15px;padding:8px;border:3px solid var(--ink);border-radius:12px;background:#fff7e0;color:var(--ink);cursor:pointer}
+#menu button.on{background:var(--pop);transform:translateY(-2px)}
+#menu button.dis{opacity:.4}
+#top{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));right:10px;display:flex;gap:6px}
+#top button{font:inherit;font-size:13px;padding:5px 9px;border:3px solid var(--ink);border-radius:10px;background:#fff7e0;color:var(--ink)}
+#st{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));left:10px;font-weight:700;color:#fff;text-shadow:0 2px 0 var(--ink);font-size:18px}
+#ov{position:fixed;inset:0;background:#2b2d42cc;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#fff;text-align:center;padding:20px}
+#ov h1{margin:0;font-size:clamp(24px,6vw,42px);text-shadow:0 4px 0 #ef476f}
+#ov button{font:inherit;font-size:20px;padding:10px 28px;border:4px solid #fff;border-radius:16px;background:var(--pop);color:var(--ink);cursor:pointer}
+.pop{position:fixed;transform:translate(-50%,0);font-weight:900;font-size:30px;color:#fff;text-shadow:0 3px 0 #ef476f,0 0 6px #000;animation:up 1s forwards;pointer-events:none}
+.pop.h{text-shadow:0 3px 0 #06d6a0,0 0 6px #000}
+@keyframes up{to{transform:translate(-50%,-60px);opacity:0}}
+</style></head><body>
+<div id="st">BATTLE</div>
+<div id="pa" class="pn"></div><div id="pe" class="pn r"></div>
+<div id="msg"></div><div id="menu"></div>
+<div id="top"><button id="mu">🔊</button><button id="rs">↻ リスタート</button></div>
+<div id="ov"><h1>ロボ vs ヒューマン</h1><p>↑↓←→/Enter/Esc または タップで操作</p><button id="go">はじめる</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+// ===== 定数表 =====
+const CONFIG={
+ seed:20261212,      // 乱数シード（同値で同じ戦闘結果）
+ defK:0.5,           // 防御係数(倍率)
+ varR:0.2,           // ダメージ振れ幅(±割合)
+ basicPower:0,       // 通常攻撃の追加威力
+ fleeBase:0.5,       // にげる基本成功率(0-1)
+ expNeed:20,         // Lv1→2の必要経験値
+ expGrow:1.5,        // 必要経験値の増加倍率
+ lvUp:{hp:12,mp:3,atk:3,def:1}, // レベルアップ上昇量
+ lvHeal:0.5,         // Lv UP時の回復割合
+ lungeDist:2.6,      // 攻撃時に前へ出る距離
+ lungeMs:260,        // 前進時間(ms)
+ hitMs:320,          // 被弾演出(ms)
+ msgMs:650,          // メッセージ待ち(ms)
+ sinkMs:600,         // 撃破演出(ms)
+ floorScroll:0.03    // 床UVスクロール(1/秒)
+};
+const ALLY={name:"ロボ",hp:70,mp:14,atk:12,def:4,skills:[{name:"ロボパンチ",power:12,mp:0},{name:"でんげき",power:22,mp:3},{name:"カミナリ",power:35,mp:6}]};
+const ENEMIES=[
+ {name:"ヒューマンA",hp:34,atk:8,def:1,exp:12,scale:1.25,tint:{"human-torso":"#3B82F6"}},
+ {name:"ヒューマンB",hp:50,atk:11,def:2,exp:20,scale:1.35,tint:{"human-torso":"#22C55E","human-arm-l":"#86EFAC","human-arm-r":"#86EFAC"}},
+ {name:"ヒューマンX",hp:90,atk:15,def:5,exp:40,scale:1.5,tint:{"human-torso":"#EF4444","human-arm-l":"#FCA5A5","human-arm-r":"#FCA5A5"}},
+ {name:"ヒューマンZ",hp:120,atk:18,def:6,exp:60,scale:1.6,tint:{"human-torso":"#A855F7"}}
+];
+const ITEMS=[{name:"やくそう",heal:30,count:3}];
+// ===== モデル（JSON忠実復元・parts=[id,group,shape,pos,size,color,finish]、rotは全て0） =====
+const W="#FFFFFF",D="#2B2D42",GR="#9AA5B1",BL="#7FB7E6",DB="#5B7C99",RD="#FF5A5F";
+const M_ALLY={piv:{arm_L:[-.87,1.15,.39],arm_R:[.87,1.15,.41],head:[0,1.56,.22],leg_L:[-.33,.47,.44],leg_R:[.33,.47,.47],torso:[0,.98,.34]},
+hints:{antenna_ball:"wiggle",antenna_stem:"wiggle",arm_L:"swing",arm_R:"swing",ear_l:"wiggle",ear_r:"wiggle",head:"bob",leg_L:"walk",leg_R:"walk"},
+parts:[["antenna_stem","head","box",[0,2.74,0],[.08,.21,.12],GR,"satin"],["antenna_ball","head","sphere",[0,2.9,.03],[.21,.21,.21],RD,"satin"],
+["ear_l","head","box",[-.94,1.95,.05],[.17,.41,.17],DB,"satin"],["ear_r","head","box",[.94,1.95,.08],[.17,.41,.17],DB,"satin"],
+["head","head","box",[0,2.04,.1],[1.71,1.2,1.2],BL,"satin"],["eye_l","head","box",[-.39,2.07,.72],[.45,.38,.2],W,"satin"],["eye_r","head","box",[.39,2.07,.72],[.45,.38,.2],W,"satin"],
+["pupil_l","head","sphere",[-.39,2.07,.84],[.24,.24,.2],D,"satin"],["pupil_r","head","sphere",[.39,2.07,.84],[.24,.24,.2],D,"satin"],["mouth","head","box",[0,1.63,.72],[.62,.14,.14],D,"satin"],
+["neck","torso","box",[0,1.37,.25],[.41,.14,.14],GR,"satin"],["body","torso","box",[0,.91,.28],[1.3,.79,.79],"#F4C542","satin"],["chest_panel","torso","box",[0,.94,.69],[.62,.38,.2],RD,"satin"],
+["arm_l","arm_L","box",[-.87,.91,.33],[.31,.65,.31],BL,"satin"],["arm_r","arm_R","box",[.87,.91,.35],[.31,.65,.31],BL,"satin"],
+["hand_l","arm_L","sphere",[-.87,.51,.5],[.31,.31,.2],GR,"satin"],["hand_r","arm_R","sphere",[.87,.51,.53],[.31,.31,.2],GR,"satin"],
+["leg_l","leg_L","box",[-.31,.38,.43],[.34,.27,.27],DB,"satin"],["leg_r","leg_R","box",[.31,.38,.45],[.34,.27,.27],DB,"satin"],
+["foot_l","leg_L","box",[-.33,.12,.48],[.51,.24,.24],D,"satin"],["foot_r","leg_R","box",[.33,.12,.5],[.51,.24,.24],D,"satin"]]};
+const M_HUM={piv:{arm_L:[-.56,1.57,0],arm_R:[.56,1.57,0],head:[0,1.76,.02],leg_L:[-.21,.72,0],leg_R:[.21,.72,0],torso:[0,1.24,0]},
+hints:{arm_L:"swing",arm_R:"swing",head:"bob","human-visor":"pulse",leg_L:"walk",leg_R:"walk"},
+parts:[["human-head","head","box",[0,2.02,0],[.62,.62,.62],"#F5CBA7","satin"],["human-visor","head","box",[0,2.04,.3],[.48,.16,.12],"#38BDF8","glow"],
+["human-torso","torso","box",[0,1.24,0],[.82,.9,.44],"#3B82F6","satin"],["human-arm-l","arm_L","box",[-.56,1.24,0],[.24,.82,.26],"#60A5FA","satin"],["human-arm-r","arm_R","box",[.56,1.24,0],[.24,.82,.26],"#60A5FA","satin"],
+["human-leg-l","leg_L","box",[-.21,.39,0],[.28,.78,.3],"#1E293B","matte"],["human-leg-r","leg_R","box",[.21,.39,0],[.28,.78,.3],"#1E293B","matte"]]};
+// ===== PRNG =====
+const R={s:0,seed(v){this.s=v>>>0},next(){let t=this.s=(this.s+0x6D2B79F5)>>>0;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296}};
+// ===== 音（Web Audio合成＋./assets優先） =====
+const AU={ctx:null,mute:false,files:{},bgmT:null,step:0};
+["se_jump","se_hit","bgm"].forEach(n=>{try{const a=new Audio("./assets/"+n+".mp3");a.addEventListener("canplaythrough",()=>AU.files[n]=a);a.addEventListener("error",()=>{});}catch(e){}});
+function tone(f,d,type,v,to,delay){if(!AU.ctx||AU.mute)return;const c=AU.ctx,t=c.currentTime+(delay||0),o=c.createOscillator(),g=c.createGain();o.type=type||"square";o.frequency.setValueAtTime(f,t);if(to)o.frequency.exponentialRampToValueAtTime(to,t+d);g.gain.setValueAtTime(v||.08,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(c.destination);o.start(t);o.stop(t+d)}
+function sfx(k){if(AU.mute)return;const fm={atk:"se_hit",hurt:"se_hit",heal:"se_jump"}[k];if(fm&&AU.files[fm]){try{AU.files[fm].cloneNode().play()}catch(e){}return}
+ const arp=(a,ty)=>a.forEach((f,i)=>tone(f,.15,ty||"square",.07,0,i*.09));
+ if(k=="atk")tone(300,.18,"square",.09,90);else if(k=="hurt")tone(160,.25,"sawtooth",.09,50);else if(k=="heal")arp([523,659,784],"sine");else if(k=="lvup")arp([523,659,784,1047,1319]);else if(k=="win")arp([392,523,659,784,1047,784,1047],"triangle");else if(k=="lose")arp([392,330,262,196],"sawtooth");else tone(660,.08,"square",.06)}
+function bgm(on){clearInterval(AU.bgmT);if(AU.files.bgm){AU.files.bgm.loop=true;on&&!AU.mute?AU.files.bgm.play().catch(()=>{}):AU.files.bgm.pause();return}
+ if(!on)return;const sc=[262,294,330,392,440,392,330,294];AU.bgmT=setInterval(()=>{tone(sc[AU.step++%8],.2,"triangle",.035)},260)}
+// ===== Three.js =====
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,.1,200);cam.position.set(0,4.4,13.5);cam.lookAt(0,1.7,0);
+const RN=new THREE.WebGLRenderer({antialias:true});RN.shadowMap.enabled=true;document.body.prepend(RN.domElement);
+function cvs(w,h,fn){const c=document.createElement("canvas");c.width=w;c.height=h;fn(c.getContext("2d"),w,h);const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t}
+// 同期で即時適用する動的テクスチャ（ファイル成功時のみ差し替え）
+const skyT=cvs(4,256,(x,w,h)=>{const g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,"#6ec6ff");g.addColorStop(1,"#fff1d6");x.fillStyle=g;x.fillRect(0,0,w,h)});skyT.wrapS=skyT.wrapT=THREE.ClampToEdgeWrapping;sc.background=skyT;
+const floorT=cvs(128,128,(x)=>{x.fillStyle="#ffe6a7";x.fillRect(0,0,128,128);x.fillStyle="#f6c177";x.fillRect(0,0,64,64);x.fillRect(64,64,64,64)});floorT.repeat.set(10,5);
+const starT=cvs(512,128,(x)=>{x.clearRect(0,0,512,128);for(let i=0;i<22;i++){const px=(i*97)%512,py=(i*53)%110+8;x.fillStyle=i%3?"#ffffffcc":"#ffe066";x.beginPath();x.arc(px,py,i%3?9:5,0,7);x.fill();if(i%3){x.beginPath();x.arc(px+10,py+3,7,0,7);x.fill()}}});starT.repeat.set(6,1);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(60,22),new THREE.MeshStandardMaterial({map:floorT,roughness:.9}));floor.rotation.x=-Math.PI/2;floor.position.z=-2;floor.receiveShadow=true;sc.add(floor);
+const bgp=new THREE.Mesh(new THREE.PlaneGeometry(240,30),new THREE.MeshBasicMaterial({map:starT,transparent:true}));bgp.position.set(0,11,-14);sc.add(bgp);
+function tryTex(p,mat,rx,ry){new THREE.TextureLoader().load(p,t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);mat.map=t;mat.needsUpdate=true},undefined,()=>{})}
+tryTex("./assets/floor.png",floor.material,10,5);tryTex("./assets/bg.png",bgp.material,1,1);
+// 3点照明
+sc.add(new THREE.HemisphereLight(0xffffff,0xffd9a0,.7));
+const key=new THREE.DirectionalLight(0xffffff,.9);key.position.set(5,10,8);key.castShadow=true;key.shadow.mapSize.set(1024,1024);Object.assign(key.shadow.camera,{left:-10,right:10,top:10,bottom:-10});sc.add(key);
+const rim=new THREE.DirectionalLight(0x9ad1ff,.6);rim.position.set(-6,6,-8);sc.add(rim);
+// モデル構築：全グループをroot直下に pivot 配置、子メッシュは pos-pivot（二重加算なし）
+const BG=new THREE.BoxGeometry(1,1,1),SG=new THREE.SphereGeometry(.5,14,10),EG=new THREE.EdgesGeometry(BG),EM=new THREE.LineBasicMaterial({color:0x2b2d42});
+function mk(M,sc_,tint){const root=new THREE.Group(),inner=new THREE.Group(),g={},byId={},mats=[];inner.scale.setScalar(sc_);root.add(inner);
+ for(const k in M.piv){const o=new THREE.Group();o.position.set(...M.piv[k]);inner.add(o);g[k]=o}
+ for(const [id,gr,sh,p,s,c,f] of M.parts){const col=(tint&&tint[id])||c,glow=f=="glow";
+  const mt=new THREE.MeshStandardMaterial({color:col,roughness:f=="matte"?.9:.5,emissive:glow?col:0,emissiveIntensity:glow?.8:0});mt.userData.glow=glow;
+  const m=new THREE.Mesh(sh=="sphere"?SG:BG,mt),pv=M.piv[gr];m.scale.set(...s);m.position.set(p[0]-pv[0],p[1]-pv[1],p[2]-pv[2]);m.castShadow=true;
+  if(sh!="sphere")m.add(new THREE.LineSegments(EG,EM));g[gr].add(m);byId[id]=m;mats.push(mt)}
+ sc.add(root);return{root,g,byId,mats,piv:M.piv,hints:M.hints}}
+// ===== 状態 =====
+const $=id=>document.getElementById(id);
+let S="TITLE",cur=0,menu=[],ally,items,idx=0,en,T=[];
+const A={m:null,base:-3.7,dir:1,fx:{}},E={m:null,base:3.7,dir:-1,fx:{}};
+const newFx=()=>({lunge:0,shake:0,flash:0,act:0,sink:0});
+A.fx=newFx();E.fx=newFx();
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const tw=(o,k,to,ms)=>new Promise(r=>{const f=o[k],t0=performance.now();T.push(n=>{const u=Math.min(1,(n-t0)/ms);o[k]=f+(to-f)*u;if(u>=1){r();return true}})});
+// ===== アニメ（anim_hints） =====
+function anim(e,t){const m=e.m,f=e.fx;if(!m)return;
+ for(const k in m.hints){const h=m.hints[k],o=m.g[k]||m.byId[k];if(!o)continue;const sd=/_L$|_l$/.test(k)?1:-1;
+  if(h=="bob"&&m.g[k])o.position.y=m.piv[k][1]+Math.sin(t*3)*.05;
+  else if(h=="swing")o.rotation.x=sd*Math.sin(t*2)*.18-f.act*1.9;
+  else if(h=="walk")o.rotation.x=sd*Math.sin(t*2.5)*.1;
+  else if(h=="wiggle")o.rotation.z=Math.sin(t*9+k.length)*.2;
+  else if(h=="pulse"&&o.material)o.material.emissiveIntensity=.6+.4*Math.sin(t*5)}
+ m.mats.forEach(mt=>{if(f.flash>0){mt.emissive.set(0xff3030);mt.emissiveIntensity=.9}else if(!mt.userData.glow){mt.emissive.set(0);mt.emissiveIntensity=0}});
+ m.root.position.set(e.base+e.dir*f.lunge+(f.shake?(Math.random()-.5)*.5:0),-f.sink*2,0);m.root.rotation.z=f.sink*1.2}
+// ===== UI =====
+const bar=(v,mx,c)=>`<div class="bar ${c}"><i style="width:${Math.max(0,v/mx*100)}%"></i></div>`;
+function ui(){if(ally)$("pa").innerHTML=`<b>${ally.name} Lv${ally.lv}</b><br>HP ${ally.hp}/${ally.maxhp}${bar(ally.hp,ally.maxhp,"hp")}MP ${ally.mp}/${ally.maxmp}${bar(ally.mp,ally.maxmp,"mp")}EXP ${ally.exp}/${ally.next}${bar(ally.exp,ally.next,"xp")}`;
+ if(en)$("pe").innerHTML=`<b>${en.name}</b><br>HP ${Math.max(0,en.hp)}/${en.maxhp}${bar(en.hp,en.maxhp,"hp")}`;
+ $("st").textContent=`BATTLE ${idx+1}/${ENEMIES.length}`}
+const say=async t=>{$("msg").textContent=t;await sleep(CONFIG.msgMs)};
+function pop(e,txt,c){const v=new THREE.Vector3(e.base,3.8,0).project(cam),d=document.createElement("div");d.className="pop "+(c||"");d.textContent=txt;d.style.left=(v.x*.5+.5)*innerWidth+"px";d.style.top=(-v.y*.5+.5)*innerHeight+"px";document.body.appendChild(d);setTimeout(()=>d.remove(),1000)}
+function setMenu(a){menu=a;cur=0;renderMenu()}
+function renderMenu(){const el=$("menu");el.innerHTML="";menu.forEach((it,i)=>{const b=document.createElement("button");b.textContent=it.l;b.className=(i==cur?"on ":"")+(it.d?"dis":"");b.onclick=()=>{cur=i;pick()};el.appendChild(b)})}
+function pick(){const it=menu[cur];if((S!="CMD"&&S!="SUB")||!it||it.d)return;it.f()}
+function mainMenu(){S="CMD";setMenu([{l:"たたかう",f:()=>turn(()=>allyAtk(ALLY.skills[0].name,CONFIG.basicPower,0,true))},{l:"スキル",f:()=>sub(ALLY.skills.slice(1).map(s=>({l:`${s.name} (MP${s.mp})`,d:ally.mp<s.mp,f:()=>turn(()=>allyAtk(s.name,s.power,s.mp))})))},{l:"アイテム",f:()=>sub(items.map(i=>({l:`${i.name} x${i.count}`,d:i.count<1,f:()=>turn(()=>useItem(i))})))},{l:"にげる",f:()=>turn(flee)}]);$("msg").textContent=`${en.name}があらわれた！ どうする？`}
+function sub(a){S="SUB";a.push({l:"もどる",f:mainMenu});setMenu(a)}
+addEventListener("keydown",e=>{if(S=="TITLE"&&(e.key=="Enter"||e.key==" ")){start();return}if(S!="CMD"&&S!="SUB")return;const n=menu.length;
+ if(["ArrowDown","ArrowRight"].includes(e.key))cur=(cur+1)%n;else if(["ArrowUp","ArrowLeft"].includes(e.key))cur=(cur+n-1)%n;
+ else if(["Enter"," ","z","Z"].includes(e.key)){pick();return}else if(["Escape","x","X"].includes(e.key)&&S=="SUB"){mainMenu();return}
+ else if(/^[1-4]$/.test(e.key)&&menu[+e.key-1]){cur=+e.key-1;pick();return}else return;renderMenu();e.preventDefault()});
+// ===== 戦闘計算（描画・音と分離） =====
+const calc=(atk,def)=>Math.max(1,Math.round((atk-def*CONFIG.defK)*(1+(R.next()*2-1)*CONFIG.varR)));
+// ===== 戦闘進行 =====
+async function strike(a,d,dmg,hurtTarget){await Promise.all([tw(a.fx,"lunge",CONFIG.lungeDist,CONFIG.lungeMs),tw(a.fx,"act",1,CONFIG.lungeMs)]);sfx(hurtTarget?"hurt":"atk");d.fx.shake=1;d.fx.flash=1;pop(d,dmg);hurtTarget?ally.hp=Math.max(0,ally.hp-dmg):en.hp=Math.max(0,en.hp-dmg);ui();await sleep(CONFIG.hitMs);d.fx.shake=0;d.fx.flash=0;await Promise.all([tw(a.fx,"lunge",0,CONFIG.lungeMs),tw(a.fx,"act",0,CONFIG.lungeMs)])}
+async function allyAtk(name,power,mp,basic){ally.mp-=mp;ui();await say(`${ally.name}の${name}！`);await strike(A,E,calc(ally.atk+power,en.def),false)}
+async function useItem(i){i.count--;const h=Math.min(i.heal,ally.maxhp-ally.hp);ally.hp+=h;sfx("heal");pop(A,"+"+h,"h");ui();await say(`${i.name}を使った！ HPが${h}回復`)}
+async function flee(){await say("にげだした…！");if(R.next()<CONFIG.fleeBase){await say("うまくにげきれた！");title("にげきった！","もういちど はじめる");return"end"}await say("しかし まわりこまれた！")}
+async function enemyTurn(){await say(`${en.name}のこうげき！`);await strike(E,A,calc(en.atk,ally.def),true)}
+async function win(){await tw(E.fx,"sink",1,CONFIG.sinkMs);await say(`${en.name}をたおした！ EXP ${en.exp}ゲット`);ally.exp+=en.exp;
+ while(ally.exp>=ally.next){ally.exp-=ally.next;ally.lv++;const u=CONFIG.lvUp;ally.maxhp+=u.hp;ally.maxmp+=u.mp;ally.atk+=u.atk;ally.def+=u.def;ally.next=Math.round(ally.next*CONFIG.expGrow);
+  ally.hp=Math.min(ally.maxhp,ally.hp+Math.round(ally.maxhp*CONFIG.lvHeal));ally.mp=ally.maxmp;sfx("lvup");ui();await say(`レベルアップ！ Lv${ally.lv}（ATK+${u.atk} DEF+${u.def}）`)}
+ idx++;if(idx>=ENEMIES.length){sfx("win");bgm(false);title("ぜんたおし！ CLEAR","もういちど あそぶ");S="VICTORY";return}spawn();await tw(E.fx,"sink",0,CONFIG.sinkMs);mainMenu()}
+async function turn(act){S="BUSY";setMenu([]);const r=await act();if(r=="end")return;if(en.hp<=0){await win();return}
+ await enemyTurn();if(ally.hp<=0){sfx("lose");bgm(false);await say("ロボはたおれてしまった…");title("ゲームオーバー","リトライ");S="DEFEAT";return}mainMenu()}
+// ===== 場面 =====
+function spawn(){en={...ENEMIES[idx],maxhp:ENEMIES[idx].hp};if(E.m)sc.remove(E.m.root);E.m=mk(M_HUM,en.scale,en.tint);E.m.root.rotation.y=-Math.PI/2;E.fx=newFx();E.fx.sink=1;ui()}
+function title(h,b){$("ov").querySelector("h1").textContent=h;$("ov").querySelector("p").textContent="";$("go").textContent=b;$("ov").style.display="flex"}
+function start(){if(AU.ctx==null)AU.ctx=new(window.AudioContext||window.webkitAudioContext)();AU.ctx.resume&&AU.ctx.resume();R.seed(CONFIG.seed);
+ ally={...ALLY,lv:1,maxhp:ALLY.hp,maxmp:ALLY.mp,exp:0,next:CONFIG.expNeed};items=ITEMS.map(i=>({...i}));idx=0;
+ if(!A.m){A.m=mk(M_ALLY,1.1);A.m.root.rotation.y=Math.PI/2}A.fx=newFx();T=[];spawn();$("ov").style.display="none";S="BUSY";bgm(true);sfx("ui");
+ tw(E.fx,"sink",0,CONFIG.sinkMs).then(mainMenu)}
+$("go").onclick=start;$("rs").onclick=()=>{if(AU.ctx)start();else start()};
+$("mu").onclick=()=>{AU.mute=!AU.mute;$("mu").textContent=AU.mute?"🔇":"🔊";bgm(!AU.mute&&S!="TITLE"&&S!="VICTORY"&&S!="DEFEAT")};
+// ===== ループ =====
+function size(){RN.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?62:40;cam.updateProjectionMatrix()}
+addEventListener("resize",size);size();
+A.m=mk(M_ALLY,1.1);A.m.root.rotation.y=Math.PI/2;E.m=mk(M_HUM,1.25,ENEMIES[0].tint);E.m.root.rotation.y=-Math.PI/2;
+let last=performance.now();
+(function loop(n){requestAnimationFrame(loop);const dt=(n-last)/1e3;last=n;T=T.filter(f=>!f(n));floorT.offset.x+=dt*CONFIG.floorScroll;if(floor.material.map&&floor.material.map!==floorT)floor.material.map.offset.x=floorT.offset.x;starT.offset.x+=dt*.004;
+ anim(A,n/1e3);anim(E,n/1e3+1);RN.render(sc,cam)})(last);
+/* ===== 引き継ぎ：関数表 =====
+ mk(M,scale,tint)→{root,g,byId,mats}  モデル構築（pivot直下配置）
+ anim(e,t)          anim_hints適用・被弾フラッシュ・位置反映  読:e.fx
+ tw(o,k,to,ms)      値のイージング(Promise)   書:T
+ calc(atk,def)→dmg  ダメージ計算(PRNG使用)    読:CONFIG
+ strike(a,d,dmg,toAlly) 突進→被弾→HP反映      書:ally/en.hp
+ allyAtk/useItem/flee/enemyTurn/win/turn  ターン進行  状態S
+ start()/title()/spawn()  開始・画面・敵生成
+ setMenu/renderMenu/pick/mainMenu/sub  メニューと入力（マウス・キー）
+ sfx/tone/bgm       Web Audio合成音（./assets/se_*.mp3, bgm.mp3があれば優先）
+ 状態機械: TITLE→CMD⇄SUB→BUSY→(CMD|VICTORY|DEFEAT|TITLE)
+ 既知の制限: THREE.LOD(ルール10)と STAGES(ルール9)は固定カメラ・近距離のみのため未実装。
+ localStorage未使用(セーブなし)。ジャンプ・2段ジャンプ・ラン関連ルールは本ジャンルでは対象外。
+ 敵ごとの専用スキル・状態異常は未実装。にげる成功時はタイトルへ戻る。 */
+</script></body></html>

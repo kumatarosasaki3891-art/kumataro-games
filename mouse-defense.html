@@ -1,0 +1,226 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>ネズミの防衛隊</title>
+<meta name="claude:search" content="Three.jsで作ったトイ・ポップ風の3Dガンシューティング。固定視点で奥から迫るローポリ人間をマウスやタップで撃って防衛ラインを守る。ウェーブ制、コンボ、リロード対応。ネズミのキャラが主役。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#bfe6ff;--fg:#2b2b3a;--pane:#fffffff0;--acc:#ff7a59}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1a2238;--fg:#f2f2f8;--pane:#2a3250f0}}
+:root[data-theme=dark]{--bg:#1a2238;--fg:#f2f2f8;--pane:#2a3250f0}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);font-family:system-ui,"Hiragino Sans","Yu Gothic",sans-serif;color:var(--fg);user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:none}
+#hud{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);display:flex;gap:14px;flex-wrap:wrap;padding:10px 14px;pointer-events:none;font-weight:800;font-size:18px;text-shadow:0 2px 0 #fff8}
+#hud span{background:var(--pane);padding:4px 12px;border-radius:14px;box-shadow:0 3px 0 #0003}
+#ammo{position:fixed;left:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));font-size:22px;font-weight:800;background:var(--pane);padding:6px 14px;border-radius:14px;pointer-events:none}
+#btns{position:fixed;right:12px;top:calc(56px + env(safe-area-inset-top,0px));display:flex;flex-direction:column;gap:8px}
+button{font:inherit;font-weight:800;border:0;border-radius:14px;padding:8px 14px;background:var(--acc);color:#fff;box-shadow:0 4px 0 #0004;cursor:pointer}
+button:active{transform:translateY(3px);box-shadow:0 1px 0 #0004}
+#xh{position:fixed;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;border:4px solid #ff3b5c;border-radius:50%;pointer-events:none;display:none;box-shadow:0 0 0 2px #fff8 inset}
+#xh:after{content:"";position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;background:#ff3b5c;border-radius:50%}
+#ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding-top:9vh;gap:10px;text-align:center}
+#ov h1{margin:0;font-size:clamp(30px,6vw,56px);text-shadow:0 4px 0 #fff9}
+#ov p{margin:0;font-size:18px;font-weight:700;background:var(--pane);padding:6px 16px;border-radius:14px}
+#ov button{font-size:22px;padding:12px 34px}
+#bn{position:fixed;left:0;right:0;top:30%;text-align:center;font-size:clamp(30px,7vw,64px);font-weight:900;color:#fff;text-shadow:0 4px 0 #e0553a;opacity:0;transition:opacity .3s;pointer-events:none}
+#bn.on{opacity:1}
+#fl{position:fixed;inset:0;background:#f33;opacity:0;pointer-events:none;transition:opacity .25s}
+.pop{position:fixed;font-weight:900;font-size:24px;color:#ffe14d;text-shadow:0 2px 0 #c0392b,0 0 6px #000a;pointer-events:none;animation:up .7s forwards}
+@keyframes up{to{transform:translateY(-50px);opacity:0}}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="hL"></span><span id="hS"></span><span id="hW"></span><span id="hC"></span></div>
+<div id="ammo"></div>
+<div id="btns"><button id="bR">リロード(R)</button><button id="bM">🔊</button><button id="bX">リスタート</button></div>
+<div id="xh"></div><div id="fl"></div><div id="bn"></div>
+<div id="ov"><h1 id="ot"></h1><p id="op"></p><button id="ob"></button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ===== CONFIG（調整値） =====
+const CONFIG={life:3/*個*/,magSize:8/*発*/,reloadMs:1200/*ms*/,shootCdMs:140/*ms*/,defenseZ:4/*座標*/,spawnZ:-30/*座標*/,spawnX:9/*座標*/,converge:.85/*倍率:奥→手前で中央へ寄る割合*/,
+waveMs:2500/*ms ウェーブ間*/,comboStep:5/*連撃数ごとに倍率+1*/,hitFlashMs:120/*ms*/,defeatMs:450/*ms*/,seed:12345,lodMid:15/*m*/,lodFar:30/*m*/,
+recoilKick:1/*単位*/,recoilDecay:.85/*倍率*/,floorScroll:.6/*UV/秒*/,hitScale:1.15/*当たり判定倍率*/,camY:2,camZ:7,fov:60,bannerMs:1300/*ms*/,
+bgmBpm:140,bgm:[262,330,392,330,294,349,440,349]/*Hz*/,hiKey:"mouseDefense",ver:1};
+const ENEMY_TYPES=[ // hp:発, speed:座標/秒, score:点, scale:倍率
+{name:"ドローン",hp:2,speed:1.6,score:100,scale:1.0,tint:"#FF5555"},
+{name:"タンク",hp:6,speed:.8,score:300,scale:1.5,tint:"#55AAFF"},
+{name:"ランナー",hp:1,speed:3.0,score:150,scale:.8,tint:"#FFC83D"}];
+const WAVES=[{types:["ドローン","ドローン","ドローン"],intervalMs:1100},
+{types:["ドローン","ランナー","ドローン","ランナー"],intervalMs:900},
+{types:["タンク","ドローン","ランナー","ドローン","タンク"],intervalMs:800},
+{types:["ランナー","タンク","ランナー","ドローン","ランナー","タンク","ドローン"],intervalMs:650}];
+// ===== モデルJSON（省トークン形式: id|group|shape|pos|size|color|finish ）=====
+const P=s=>s.trim().split("\n").map(l=>{const a=l.split("|"),n=x=>x.split(",").map(Number);return{id:a[0],g:a[1],sh:a[2],p:n(a[3]),s:n(a[4]),c:a[5],f:a[6],r:[0,0,0]}});
+const MOUSE={b:{w:2.37,h:3,d:1.67},main:"#9AA0A8",
+piv:{arm_L:[-.8,1.22,.7],arm_R:[.57,1.22,.71],head:[-.12,1.59,.32],leg_L:[-.46,.25,.13],leg_R:[.56,.58,.02],torso:[-.12,1.11,.11]},
+hint:{arm_L:"swing",arm_R:"swing",ear_in_l:"wiggle",ear_in_r:"wiggle",ear_l:"wiggle",ear_r:"wiggle",head:"bob",leg_L:"walk",leg_R:"walk",tail:"wiggle"},
+parts:P(`tail|leg_R|prism|.61,.38,0|1.15,.5,.5|#F2B8C6|satin
+body|torso|sphere|-.12,.94,.03|1.45,1.61,1.45|#9AA0A8|satin
+belly|torso|sphere|-.12,.78,.7|.84,1.15,.18|#E6E8EC|satin
+arm_l|arm_L|sphere|-.8,.98,.7|.34,.61,.18|#8A9098|satin
+arm_r|arm_R|sphere|.57,.98,.71|.34,.61,.18|#8A9098|satin
+foot_l|leg_L|sphere|-.46,.13,.13|.57,.27,.27|#F2B8C6|satin
+foot_r|leg_R|sphere|.23,.13,.15|.57,.27,.27|#F2B8C6|satin
+ear_l|head|sphere|-.8,2.62,.18|.76,.76,.76|#9AA0A8|satin
+ear_r|head|sphere|.57,2.62,.2|.76,.76,.76|#9AA0A8|satin
+ear_in_l|head|sphere|-.8,2.62,.51|.42,.42,.18|#F2B8C6|satin
+ear_in_r|head|sphere|.57,2.62,.54|.42,.42,.18|#F2B8C6|satin
+head|head|sphere|-.12,2.08,.28|1.38,1.22,1.22|#9AA0A8|satin
+snout|torso|sphere|-.12,1.85,.84|.61,.46,.18|#E6E8EC|satin
+eye_l|head|sphere|-.38,2.16,.87|.15,.15,.12|#2B2B2B|satin
+eye_r|head|sphere|.15,2.16,.87|.15,.15,.12|#2B2B2B|satin
+nose|head|sphere|-.12,1.93,.91|.15,.15,.12|#E86A8A|satin`)};
+const HUMAN={b:{w:1.36,h:2.33,d:.67},main:"#3B82F6",
+piv:{arm_L:[-.56,1.57,0],arm_R:[.56,1.57,0],head:[0,1.76,.02],leg_L:[-.21,.72,0],leg_R:[.21,.72,0],torso:[0,1.24,0]},
+hint:{arm_L:"swing",arm_R:"swing",head:"bob","human-visor":"pulse",leg_L:"walk",leg_R:"walk"},
+parts:P(`human-head|head|box|0,2.02,0|.62,.62,.62|#F5CBA7|satin
+human-visor|head|box|0,2.04,.3|.48,.16,.12|#38BDF8|glow
+human-torso|torso|box|0,1.24,0|.82,.9,.44|#3B82F6|satin
+human-arm-l|arm_L|box|-.56,1.24,0|.24,.82,.26|#60A5FA|satin
+human-arm-r|arm_R|box|.56,1.24,0|.24,.82,.26|#60A5FA|satin
+human-leg-l|leg_L|box|-.21,.39,0|.28,.78,.3|#1E293B|matte
+human-leg-r|leg_R|box|.21,.39,0|.28,.78,.3|#1E293B|matte`)};
+// ===== 基盤 =====
+const $=id=>document.getElementById(id);
+function mulberry32(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const renderer=new THREE.WebGLRenderer({canvas:$("c"),antialias:true});
+renderer.shadowMap.enabled=true;renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();scene.background=new THREE.Color("#bfe6ff");
+const camera=new THREE.PerspectiveCamera(CONFIG.fov,1,.1,300);
+camera.position.set(0,CONFIG.camY,CONFIG.camZ);camera.lookAt(0,1.3,-12);scene.add(camera);
+const basePitch=camera.rotation.x;
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener("resize",resize);resize();
+// 照明（キー+リム+ヘミスフィア）
+scene.add(new THREE.HemisphereLight(0xffffff,0x88aa88,.7));
+const key=new THREE.DirectionalLight(0xffffff,.9);key.position.set(5,16,-2);key.target.position.set(0,0,-12);key.castShadow=true;
+Object.assign(key.shadow.camera,{left:-22,right:22,top:26,bottom:-26,near:1,far:50});key.shadow.mapSize.set(1024,1024);scene.add(key,key.target);
+const rim=new THREE.DirectionalLight(0x88ccff,.5);rim.position.set(-6,6,-12);scene.add(rim);
+// 省エネステージ：Canvas生成テクスチャを即適用→画像はonLoadで差し替え
+function mkTex(w,h,fn){const c=document.createElement("canvas");c.width=w;c.height=h;fn(c.getContext("2d"),w,h);return new THREE.CanvasTexture(c)}
+let floorTex=mkTex(64,64,(g,w,h)=>{g.fillStyle="#7be0a0";g.fillRect(0,0,w,h);g.fillStyle="#5fcf8a";g.fillRect(0,0,32,32);g.fillRect(32,32,32,32)});
+floorTex.wrapS=floorTex.wrapT=THREE.RepeatWrapping;floorTex.repeat.set(30,70);
+const floorMat=new THREE.MeshStandardMaterial({map:floorTex,roughness:1});
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(60,140),floorMat);floor.rotation.x=-Math.PI/2;floor.position.z=-30;floor.receiveShadow=true;scene.add(floor);
+const bgTex=mkTex(512,256,(g,w,h)=>{const gr=g.createLinearGradient(0,0,0,h);gr.addColorStop(0,"#5aa9ff");gr.addColorStop(1,"#d6f0ff");g.fillStyle=gr;g.fillRect(0,0,w,h);g.fillStyle="#fff";
+for(let i=0;i<9;i++){const x=(i*61+30)%w,y=40+(i*37)%110;for(let k=0;k<4;k++){g.beginPath();g.arc(x+k*18,y+(k%2)*6,16+k%2*6,0,7);g.fill()}}});
+const bgMat=new THREE.MeshBasicMaterial({map:bgTex});
+const bg=new THREE.Mesh(new THREE.PlaneGeometry(300,110),bgMat);bg.position.set(0,35,-105);scene.add(bg);
+const loader=new THREE.TextureLoader();
+loader.load("./assets/floor.png",t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(30,70);floorTex=t;floorMat.map=t;floorMat.needsUpdate=true},undefined,()=>{});
+loader.load("./assets/bg.png",t=>{bgMat.map=t;bgMat.needsUpdate=true},undefined,()=>{});
+const line=new THREE.Mesh(new THREE.BoxGeometry(30,.15,.4),new THREE.MeshBasicMaterial({color:0xff4466}));line.position.set(0,.08,CONFIG.defenseZ);scene.add(line);
+// ===== モデル構築（ピボット基準Group、子は pos-pivot で二重加算なし）=====
+const geoCache={};
+function geo(sh,lv){const k=sh+lv;if(geoCache[k])return geoCache[k];
+return geoCache[k]=sh=="sphere"?new THREE.SphereGeometry(.5,lv?6:16,lv?4:12):sh=="prism"?new THREE.CylinderGeometry(.5,.5,1,3).rotateZ(Math.PI/2):sh=="cyl"?new THREE.CylinderGeometry(.5,.5,1,lv?6:12):new THREE.BoxGeometry(1,1,1)}
+const edgeMat=new THREE.LineBasicMaterial({color:0x222222,transparent:true,opacity:.35});
+function buildModel(m,lv,tint){
+const root=new THREE.Group(),G={},Pm={},A=[];
+if(lv==2){const o=new THREE.Mesh(new THREE.BoxGeometry(m.b.w*.8,m.b.h,m.b.d*1.2),new THREE.MeshStandardMaterial({color:tint||m.main,roughness:.6}));o.position.y=m.b.h/2;root.add(o);return{root,A}}
+for(const p of m.parts){
+ if(lv==1&&Math.max(...p.s)<.3)continue;
+ if(!G[p.g]){const g=new THREE.Group(),pv=m.piv[p.g]||[0,0,0];g.position.set(...pv);g._pv=pv;G[p.g]=g;root.add(g)}
+ const pv=G[p.g]._pv,glow=p.f=="glow",col=(tint&&p.id=="human-torso")?tint:p.c;
+ const mat=new THREE.MeshStandardMaterial({color:col,roughness:p.f=="matte"?1:.5,emissive:glow?col:0x000000,emissiveIntensity:glow?.8:0});mat.userData.glow=glow;
+ const me=new THREE.Mesh(geo(p.sh,lv),mat);me.scale.set(...p.s);me.position.set(p.p[0]-pv[0],p.p[1]-pv[1],p.p[2]-pv[2]);me.rotation.set(...p.r);me.castShadow=true;
+ if(!lv&&p.sh!="sphere")me.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo(p.sh,0)),edgeMat));
+ G[p.g].add(me);Pm[p.id]=me}
+for(const k in m.hint){const o=G[k]||Pm[k];if(o)A.push({o,k:m.hint[k],by:o.position.y,ph:/R$|_r$/.test(k)?Math.PI:(k.length*.7)})}
+return{root,A}}
+function animate(A,t,sp,amp){for(const x of A){const o=x.o,s=Math.sin(t*sp+x.ph);
+ if(x.k=="bob"){o.position.y=x.by+s*.05*amp;o.rotation.x=s*.06*amp}
+ else if(x.k=="swing")o.rotation.x=s*.6*amp;
+ else if(x.k=="walk")o.rotation.x=s*.7*amp;
+ else if(x.k=="wiggle")o.rotation.z=Math.sin(t*6+x.ph)*.15*amp;
+ else if(x.k=="pulse"&&o.material)o.material.emissiveIntensity=.5+.5*Math.sin(t*6)}}
+// 主役マウス（カメラ子：プレイ中は右下、タイトル/結果は中央で正面向き）
+const mouse=buildModel(MOUSE,0);camera.add(mouse.root);
+const flashM=new THREE.Mesh(new THREE.SphereGeometry(.25,8,6),new THREE.MeshBasicMaterial({color:0xffe14d}));flashM.position.set(1.4,-.9,-4);flashM.visible=false;camera.add(flashM);
+function setPose(play){const r=mouse.root;if(play){r.scale.setScalar(.55);r.position.set(1.7,-1.75,-3.4)}else{r.scale.setScalar(.9);r.position.set(0,-2.0,-4.2)}}
+// ===== 音（Web Audio合成。assets配置時のみ差し替え）=====
+let AC,muted=false;const ok={};
+function ac(){if(!AC)try{AC=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}return AC}
+function tone(f,d,ty="square",v=.12,sl=0,dly=0){if(muted)return;const c=ac();if(!c)return;const t=c.currentTime+dly,o=c.createOscillator(),g=c.createGain();o.type=ty;o.frequency.setValueAtTime(f,t);if(sl)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+sl),t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+d)}
+const SRC={hit:"./assets/se_hit.mp3",reload:"./assets/se_jump.mp3",bgm:"./assets/bgm.mp3"};
+for(const k in SRC){try{const a=new Audio(SRC[k]);a.addEventListener("canplaythrough",()=>{ok[k]=a;if(k=="bgm")a.loop=true},{once:true});a.addEventListener("error",()=>{})}catch(e){}}
+function sfx(n){if(muted)return;if(ok[n]){ok[n].currentTime=0;ok[n].play().catch(()=>{});return}
+({shot:()=>tone(900,.12,"square",.12,-700),hit:()=>tone(520,.08,"triangle",.2,-250),kill:()=>[523,659,784].forEach((f,i)=>tone(f,.1,"square",.1,0,i*.07)),
+reload:()=>{tone(300,.06);tone(500,.06,"square",.1,0,.15)},reload2:()=>tone(700,.1,"triangle",.15),empty:()=>tone(150,.05),hurt:()=>tone(220,.3,"sawtooth",.18,-150),
+clear:()=>[523,659,784,1047].forEach((f,i)=>tone(f,.18,"triangle",.15,0,i*.13)),over:()=>[400,330,260,200].forEach((f,i)=>tone(f,.25,"sawtooth",.12,0,i*.2))})[n]?.()}
+let bgmStep=0,bgmTimer=null;
+function bgmStart(){if(ok.bgm&&!muted)ok.bgm.play().catch(()=>{});if(bgmTimer)return;bgmTimer=setInterval(()=>{if(muted||ok.bgm||state!="PLAYING")return;const n=CONFIG.bgm;tone(n[bgmStep%n.length],.12,"triangle",.05);if(bgmStep%4==0)tone(n[0]/2,.2,"square",.04);bgmStep++},60000/CONFIG.bgmBpm/2)}
+// ===== ゲーム状態 =====
+let state="TITLE",score=0,life=0,mag=0,reloadT=0,combo=0,best=0,waveIdx=0,queue=[],spawnT=0,waveGap=-1,enemies=[],rnd=mulberry32(1),shotCd=0,recoil=0,time=0;
+const aim={x:0,y:0};
+try{const d=JSON.parse(localStorage.getItem(CONFIG.hiKey)||"{}");if(d.version==CONFIG.ver)best=d.best|0}catch(e){}
+function saveBest(){try{localStorage.setItem(CONFIG.hiKey,JSON.stringify({version:CONFIG.ver,best}))}catch(e){}}
+function banner(t){const b=$("bn");b.textContent=t;b.classList.add("on");setTimeout(()=>b.classList.remove("on"),CONFIG.bannerMs)}
+function setState(s){state=s;const play=s=="PLAYING";$("ov").style.display=play?"none":"flex";$("xh").style.display=play?"block":"none";setPose(play);
+ if(s=="TITLE"){$("ot").textContent="🐭 ネズミの防衛隊";$("op").textContent="迫る敵を撃って防衛ラインを守れ！ クリック/タップで射撃・R/右クリックでリロード";$("ob").textContent="START"}
+ if(s=="CLEAR"){$("ot").textContent="🎉 CLEAR!";$("op").textContent="SCORE "+score+" / BEST "+best;$("ob").textContent="もう一度"}
+ if(s=="GAMEOVER"){$("ot").textContent="GAME OVER";$("op").textContent="SCORE "+score+" / BEST "+best;$("ob").textContent="リトライ"}}
+function startGame(){ac();bgmStart();rnd=mulberry32(CONFIG.seed);enemies.forEach(e=>scene.remove(e.root));enemies=[];score=0;combo=0;life=CONFIG.life;mag=CONFIG.magSize;reloadT=0;recoil=0;setState("PLAYING");startWave(0)}
+function startWave(i){waveIdx=i;queue=WAVES[i].types.slice();spawnT=0;waveGap=-1;banner("WAVE "+(i+1)+"/"+WAVES.length)}
+function endGame(s){if(score>best){best=score;saveBest()}setState(s);sfx(s=="CLEAR"?"clear":"over")}
+function spawnEnemy(name){const t=ENEMY_TYPES.find(x=>x.name==name)||ENEMY_TYPES[0];
+ const root=new THREE.Group(),lod=new THREE.LOD(),m0=buildModel(HUMAN,0,t.tint);
+ lod.addLevel(m0.root,0);lod.addLevel(buildModel(HUMAN,1,t.tint).root,CONFIG.lodMid);lod.addLevel(buildModel(HUMAN,2,t.tint).root,CONFIG.lodFar);root.add(lod);
+ const hb=new THREE.Mesh(new THREE.BoxGeometry(1.2*CONFIG.hitScale,2.4*CONFIG.hitScale,1*CONFIG.hitScale),new THREE.MeshBasicMaterial({visible:false}));hb.position.y=1.2;root.add(hb);
+ root.scale.setScalar(t.scale);const mats=[];root.traverse(o=>{if(o.isMesh&&o!==hb)mats.push(o.material)});
+ const e={root,m0,hb,t,hp:t.hp,x0:(rnd()*2-1)*CONFIG.spawnX,z:CONFIG.spawnZ,st:"alive",tm:0,fl:0,ph:rnd()*6,mats};hb.userData.e=e;scene.add(root);enemies.push(e)}
+function setFlash(e,on){for(const m of e.mats)if(!m.userData.glow){m.emissive.setHex(on?0xffffff:0);m.emissiveIntensity=on?.7:0}}
+function popup(t,v){v.project(camera);const d=document.createElement("div");d.className="pop";d.textContent=t;d.style.left=(v.x*.5+.5)*innerWidth+"px";d.style.top=(-v.y*.5+.5)*innerHeight+"px";document.body.appendChild(d);setTimeout(()=>d.remove(),700)}
+const rc=new THREE.Raycaster();
+function shoot(){if(state!="PLAYING"||shotCd>0||reloadT>0)return;ac();if(mag<=0){sfx("empty");return}
+ mag--;shotCd=CONFIG.shootCdMs;sfx("shot");flashM.visible=true;setTimeout(()=>flashM.visible=false,60);
+ camera.updateMatrixWorld();rc.setFromCamera(new THREE.Vector2(aim.x,aim.y),camera);
+ const h=rc.intersectObjects(enemies.filter(e=>e.st=="alive").map(e=>e.hb),false)[0];
+ recoil+=CONFIG.recoilKick;
+ if(!h){combo=0;return}
+ const e=h.object.userData.e;e.hp--;e.fl=CONFIG.hitFlashMs;combo++;const mult=1+Math.floor(combo/CONFIG.comboStep);
+ if(e.hp<=0){const pts=e.t.score*mult;score+=pts;e.st="dying";e.tm=0;setFlash(e,false);sfx("kill");popup("+"+pts+(mult>1?" x"+mult:""),h.point.clone())}
+ else{sfx("hit");popup("HIT",h.point.clone())}}
+function reload(){if(state!="PLAYING"||reloadT>0||mag>=CONFIG.magSize)return;reloadT=CONFIG.reloadMs;sfx("reload")}
+function update(dt){
+ shotCd=Math.max(0,shotCd-dt*1000);recoil*=CONFIG.recoilDecay;
+ floorTex.offset.y+=CONFIG.floorScroll*dt;
+ if(state=="PLAYING"){
+  if(reloadT>0){reloadT-=dt*1000;if(reloadT<=0){reloadT=0;mag=CONFIG.magSize;sfx("reload2")}}
+  spawnT-=dt*1000;if(queue.length&&spawnT<=0){spawnEnemy(queue.shift());spawnT=WAVES[waveIdx].intervalMs}
+  for(let i=enemies.length-1;i>=0;i--){const e=enemies[i];
+   if(e.st=="alive"){e.z+=e.t.speed*dt;const pr=(e.z-CONFIG.spawnZ)/(CONFIG.defenseZ-CONFIG.spawnZ);e.root.position.set(e.x0*(1-CONFIG.converge*Math.min(pr,1)),0,e.z);
+    animate(e.m0.A,time+e.ph,5+e.t.speed*2,1);
+    if(e.fl>0){e.fl-=dt*1000;setFlash(e,e.fl>0)}
+    if(e.z>=CONFIG.defenseZ){scene.remove(e.root);enemies.splice(i,1);life--;combo=0;sfx("hurt");$("fl").style.opacity=.5;setTimeout(()=>$("fl").style.opacity=0,120);
+     if(life<=0){endGame("GAMEOVER");return}}}
+   else{e.tm+=dt*1000;const k=Math.min(e.tm/CONFIG.defeatMs,1);e.root.scale.setScalar(e.t.scale*(1-k));e.root.position.y=-k*.8;if(k>=1){scene.remove(e.root);enemies.splice(i,1)}}}
+  if(!queue.length&&!enemies.length){if(waveGap<0)waveGap=CONFIG.waveMs;waveGap-=dt*1000;
+   if(waveGap<=0){if(waveIdx+1>=WAVES.length)endGame("CLEAR");else startWave(waveIdx+1)}}}
+ // マウス演出
+ const play=state=="PLAYING";animate(mouse.A,time,play?3:6,play?.3:1);
+ mouse.root.rotation.y=play?Math.PI+.5-aim.x*.3:Math.sin(time*2)*.3;
+ mouse.root.position.z=(play?-3.4:-4.2)+recoil*.15;
+ camera.rotation.x=baseRot+recoil*.012;
+ // HUD
+ $("hL").textContent="❤".repeat(Math.max(life,0))+"♡".repeat(Math.max(CONFIG.life-life,0));
+ $("hS").textContent="SCORE "+score;$("hW").textContent="WAVE "+(waveIdx+1)+"/"+WAVES.length;
+ $("hC").textContent="COMBO "+combo+" (x"+(1+Math.floor(combo/CONFIG.comboStep))+")";
+ $("ammo").textContent=reloadT>0?"RELOADING...":"●".repeat(mag)+"○".repeat(CONFIG.magSize-mag)}
+const baseRot=basePitch;
+// ===== 入力 =====
+const cv=$("c");
+function setAim(e){aim.x=e.clientX/innerWidth*2-1;aim.y=-(e.clientY/innerHeight)*2+1;const x=$("xh");x.style.left=e.clientX+"px";x.style.top=e.clientY+"px"}
+cv.addEventListener("pointermove",setAim);
+cv.addEventListener("pointerdown",e=>{setAim(e);if(e.button==0)shoot()});
+cv.addEventListener("contextmenu",e=>{e.preventDefault();reload()});
+addEventListener("keydown",e=>{if(e.code=="KeyR")reload()});
+$("bR").onclick=reload;$("bX").onclick=startGame;$("ob").onclick=startGame;
+$("bM").onclick=()=>{muted=!muted;$("bM").textContent=muted?"🔇":"🔊";if(ok.bgm){muted?ok.bgm.pause():ok.bgm.play().catch(()=>{})}};
+// ===== メインループ =====
+const clock=new THREE.Clock();
+function loop(){requestAnimationFrame(loop);const dt=Math.min(clock.getDelta(),.05);time+=dt;update(dt);renderer.render(scene,camera)}
+setState("TITLE");loop();
+/* 引き継ぎ表
+buildModel(m,lv,tint)->{root,A}: JSON→ピボットGroup構築(lv0詳細/1簡易/2箱) | animate(A,t,sp,amp): anim_hints反映
+spawnEnemy(name): 敵+LOD+当たり判定箱生成 -> enemies | shoot(): Raycaster判定, 読書: aim,mag,combo / 書込: score,enemies
+reload(): reloadT,mag | update(dt): ウェーブ進行・敵移動・HUD | setState/endGame/startGame: ステートマシン(TITLE/PLAYING/CLEAR/GAMEOVER)
+既知の制限: part.rotは読込むが全モデル0。LOD1/2は歩行アニメなし。マズルフラッシュは簡易球。アセットmp3/pngは未配置時は合成/生成で代替。 */
+</script></body></html>
